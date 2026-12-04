@@ -40,6 +40,7 @@ import { HTTPException } from "hono/http-exception";
 import NodeCache from "node-cache";
 import { z } from "zod";
 import {
+  SEALOS_KUBECONFIG_EXPIRED_WS_ERROR,
   setUserSealosKubeconfig,
   touchUserSealosKubeconfig,
 } from "@/utils/sealos-kubeconfig-session.ts";
@@ -980,7 +981,16 @@ const chatRouter = factory
                   }
 
                   if (role === "customer" && sealosArea) {
-                    touchUserSealosKubeconfig(userId, sealosArea);
+                    const refreshed = touchUserSealosKubeconfig(
+                      userId,
+                      sealosArea,
+                    );
+                    if (!refreshed) {
+                      sendWsMessage(ws, {
+                        type: "error",
+                        error: SEALOS_KUBECONFIG_EXPIRED_WS_ERROR,
+                      });
+                    }
                   }
 
                   // Save message to database

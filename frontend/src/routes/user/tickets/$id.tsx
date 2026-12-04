@@ -9,7 +9,7 @@ import {
   useChatStore,
 } from "@store/index.ts";
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Sidebar } from "@comp/user/sidebar";
 import { PageTransition } from "@comp/page-transition";
@@ -39,20 +39,46 @@ function RouteComponent() {
   const { setCurrentTicketId, clearMessages } = useChatStore();
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isDetailsOpen, setIsDetailsOpen] = useState(false);
+  const lastSyncedKubeconfigRef = useRef<string | null>(null);
 
   const getSealosCredentialsForWsToken = useCallback(async () => {
     const latest = await refreshSealosSession();
     if (latest?.sealosToken && latest.sealosKubeconfig) {
+      lastSyncedKubeconfigRef.current = latest.sealosKubeconfig;
       return {
         token: latest.sealosToken,
         kubeconfig: latest.sealosKubeconfig,
       };
     }
     if (sealosToken && sealosKubeconfig) {
+      lastSyncedKubeconfigRef.current = sealosKubeconfig;
       return { token: sealosToken, kubeconfig: sealosKubeconfig };
     }
     return null;
   }, [refreshSealosSession, sealosKubeconfig, sealosToken]);
+
+  useEffect(() => {
+    if (!isSealos || !isInitialized || !sealosKubeconfig || !sealosToken) {
+      return;
+    }
+    if (
+      lastSyncedKubeconfigRef.current === null ||
+      lastSyncedKubeconfigRef.current === sealosKubeconfig
+    ) {
+      lastSyncedKubeconfigRef.current = sealosKubeconfig;
+      return;
+    }
+    lastSyncedKubeconfigRef.current = sealosKubeconfig;
+    void fetchWsToken({
+      testUserId: user?.id?.toString(),
+      getSealosCredentials: async () => ({
+        token: sealosToken,
+        kubeconfig: sealosKubeconfig,
+      }),
+    }).catch(() => {
+      // Ignore transient background kubeconfig sync errors.
+    });
+  }, [isSealos, isInitialized, sealosKubeconfig, sealosToken, user?.id]);
 
   const refreshConnectionAuth = useCallback(async () => {
     const nextWsToken = await fetchWsToken({
