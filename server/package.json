@@ -40,6 +40,7 @@
     "mammoth": "^1.11.0",
     "i18n": "workspace:*",
     "i18next": "^25.1.1",
+    "js-yaml": "^4.1.0",
     "jsonwebtoken": "^9.0.2",
     "langchain": "^0.3.30",
     "liquidjs": "^10.21.1",
@@ -57,6 +58,7 @@
   "packageManager": "bun@1.2.16",
   "devDependencies": {
     "@types/bun": "catalog:",
+    "@types/js-yaml": "^4.0.1",
     "@types/jsonwebtoken": "^9.0.9",
     "@types/markdown-it": "^14.1.2",
     "@types/pg": "8.11.13",

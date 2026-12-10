@@ -18,9 +18,11 @@ const WITHDRAW_RECONCILE_DELAY_MS = 1200;
 const WS_CONNECT_TIMEOUT_MS = 8000;
 const WS_TOKEN_EXPIRED_CLOSE_CODE = 4002;
 const WS_TOKEN_EXPIRED_CLOSE_REASON = "Invalid or expired WebSocket token.";
+const SEALOS_KUBECONFIG_EXPIRED_WS_ERROR = "Sealos kubeconfig expired";
 
-type RefreshedConnectionAuth = {
+export type RefreshedConnectionAuth = {
   token: string;
+  sealosKubeconfigUpdated?: boolean;
 };
 
 interface UseTicketWebSocketProps {
@@ -402,6 +404,18 @@ export function useTicketWebSocket({
             break;
 
           case "error": {
+            if (data.error === SEALOS_KUBECONFIG_EXPIRED_WS_ERROR) {
+              void refreshConnectionAuthData().then((refreshed) => {
+                if (!refreshed || refreshed.sealosKubeconfigUpdated === false) {
+                  toast({
+                    title: "WebSocket error",
+                    description: data.error,
+                    variant: "destructive",
+                  });
+                }
+              });
+              break;
+            }
             const tempId = data.tempId;
             const pending = tempId !== undefined
               ? pendingMessagesRef.current.get(tempId)
@@ -432,7 +446,7 @@ export function useTicketWebSocket({
         onError?.(error);
       }
     },
-    [ticketId, userId, addMessage, handleSentMessage, onError, onUserTyping, queryClient, readMessage, reconcilePendingWithdrawals, toast, updateWithdrawMessage],
+    [ticketId, userId, addMessage, handleSentMessage, onError, onUserTyping, queryClient, readMessage, reconcilePendingWithdrawals, refreshConnectionAuthData, toast, updateWithdrawMessage],
   );
 
   // ==================== 重连逻辑 ====================

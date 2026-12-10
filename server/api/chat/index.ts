@@ -40,6 +40,8 @@ import { HTTPException } from "hono/http-exception";
 import NodeCache from "node-cache";
 import { z } from "zod";
 import {
+  markUserSealosKubeconfigRefreshPending,
+  SEALOS_KUBECONFIG_EXPIRED_WS_ERROR,
   setUserSealosKubeconfig,
   touchUserSealosKubeconfig,
 } from "@/utils/sealos-kubeconfig-session.ts";
@@ -688,6 +690,7 @@ const chatRouter = factory
                 z.object({
                   token: z.string(),
                   expiresIn: z.number(),
+                  sealosKubeconfigUpdated: z.boolean().optional(),
                 }),
               ),
             },
@@ -703,18 +706,21 @@ const chatRouter = factory
       const rawSealosToken = c.req.header("x-sealos-token");
 
       let sealosArea: string | undefined;
+      let sealosKubeconfigUpdated: boolean | undefined;
 
-      if (rawSealosKubeconfig && rawSealosToken) {
+      if (rawSealosToken) {
         if (!global.customEnv.SEALOS_APP_TOKEN) {
           return c.json({ message: "SEALOS_APP_TOKEN not configured" }, 500);
         }
 
-        let decodedKubeconfig: string;
         let decodedToken: string;
+        let decodedKubeconfig: string | null = null;
 
         try {
-          decodedKubeconfig = decodeURIComponent(rawSealosKubeconfig);
           decodedToken = decodeURIComponent(rawSealosToken);
+          if (rawSealosKubeconfig !== undefined) {
+            decodedKubeconfig = decodeURIComponent(rawSealosKubeconfig);
+          }
         } catch {
           return c.json(
             { message: "Invalid Sealos credential headers" },
@@ -722,7 +728,10 @@ const chatRouter = factory
           );
         }
 
-        if (!decodedKubeconfig.trim() || !decodedToken.trim()) {
+        if (
+          !decodedToken.trim() ||
+          (decodedKubeconfig !== null && !decodedKubeconfig.trim())
+        ) {
           return c.json(
             { message: "Sealos token and kubeconfig cannot be empty" },
             400,
@@ -772,7 +781,10 @@ const chatRouter = factory
         }
 
         sealosArea = verifiedArea;
-        setUserSealosKubeconfig(userId, sealosArea, decodedKubeconfig);
+        sealosKubeconfigUpdated =
+          decodedKubeconfig !== null
+            ? setUserSealosKubeconfig(userId, sealosArea, decodedKubeconfig)
+            : false;
       }
 
       // Generate WebSocket token
@@ -780,6 +792,9 @@ const chatRouter = factory
       return c.json({
         token: wsToken,
         expiresIn: WS_TOKEN_EXPIRY_TIME / 1000, // Convert to seconds
+        ...(sealosKubeconfigUpdated !== undefined
+          ? { sealosKubeconfigUpdated }
+          : {}),
       });
     },
   )
@@ -980,7 +995,20 @@ const chatRouter = factory
                   }
 
                   if (role === "customer" && sealosArea) {
-                    touchUserSealosKubeconfig(userId, sealosArea);
+                    const refreshed = touchUserSealosKubeconfig(
+                      userId,
+                      sealosArea,
+                    );
+                    if (!refreshed) {
+                      markUserSealosKubeconfigRefreshPending(
+                        userId,
+                        sealosArea,
+                      );
+                      sendWsMessage(ws, {
+                        type: "error",
+                        error: SEALOS_KUBECONFIG_EXPIRED_WS_ERROR,
+                      });
+                    }
                   }
 
                   // Save message to database

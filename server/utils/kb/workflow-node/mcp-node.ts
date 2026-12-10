@@ -6,7 +6,12 @@ import { logError } from "@/utils/log";
 import { tickets } from "@/db/schema";
 import { connectDB } from "@/utils/tools";
 import { eq } from "drizzle-orm";
-import { getUserSealosKubeconfig } from "@/utils/sealos-kubeconfig-session.ts";
+import {
+  getUserSealosKubeconfig,
+  invalidateUserSealosKubeconfig,
+  isUserSealosKubeconfigRefreshPending,
+  waitForUserSealosKubeconfigRefresh,
+} from "@/utils/sealos-kubeconfig-session.ts";
 import { renderTemplate as renderLiquidTemplate } from "@/utils/template";
 import { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
@@ -89,9 +94,13 @@ export async function mcpNode(
   // 注意：前端新建节点可能没有 config（或为空对象），这里按“默认启用”处理
   const enabled = (config as any)?.enabled !== false;
 
-  // 取旧 mcp（避免浅合并时覆盖掉未来你可能加的字段）
+  // 取旧 mcp（避免浅合并时覆盖掉未来你可能加的字段），同时清理前序节点的认证刷新标记
   const prevMcpRaw = (state.variables ?? {})["mcp"];
-  const prevMcp = isPlainObject(prevMcpRaw) ? prevMcpRaw : {};
+  const {
+    errorCode: _prevErrorCode,
+    requiresSessionRefresh: _prevRequiresSessionRefresh,
+    ...prevMcp
+  } = isPlainObject(prevMcpRaw) ? prevMcpRaw : {};
 
   const now = new Date().toISOString();
 
@@ -427,6 +436,9 @@ try {
 
 // 3) 执行 fetch（GET: 无 body；POST: 附带 JSON body，上下文供 skills 服务使用）
 let resp: Response;
+let resolvedCustomerId: number | null = null;
+let resolvedTicketArea: string | null = null;
+let usedSealosKubeconfig: string | null = null;
 try {
   const fetchOptions: RequestInit = { method };
 
@@ -463,23 +475,44 @@ try {
     if (isSealosRuntime) {
       ticketContext ??= await getZoneNsByTicketId(ticketId);
       const { customerId, zone: ticketArea } = ticketContext;
-      const sealosKubeconfig =
+      resolvedCustomerId = customerId;
+      resolvedTicketArea = ticketArea;
+      let sealosKubeconfig =
         customerId === null || !ticketArea
           ? null
           : getUserSealosKubeconfig(customerId, ticketArea);
 
+      if (
+        !sealosKubeconfig &&
+        customerId !== null &&
+        ticketArea &&
+        isUserSealosKubeconfigRefreshPending(customerId, ticketArea)
+      ) {
+        sealosKubeconfig = await waitForUserSealosKubeconfigRefresh(
+          customerId,
+          ticketArea,
+        );
+      }
+
       if (!sealosKubeconfig) {
+        const hasIdentity = customerId !== null && Boolean(ticketArea);
         const reason =
           customerId === null
             ? "TARGET_PLATFORM=sealos but current ticket customer could not be resolved"
             : !ticketArea
               ? "TARGET_PLATFORM=sealos but current ticket area could not be resolved"
-              : "TARGET_PLATFORM=sealos but no sealos kubeconfig is available for current ticket customer and area";
+              : "TARGET_PLATFORM=sealos but customer's Sealos kubeconfig is missing or expired; please ask the customer to refresh or reopen the Sealos session";
         return {
           variables: {
             mcp: {
               ...prevMcp,
               status: "error",
+              ...(hasIdentity
+                ? {
+                    errorCode: "SEALOS_KUBECONFIG_EXPIRED_OR_MISSING",
+                    requiresSessionRefresh: true,
+                  }
+                : {}),
               ticketId,
               zone,
               namespace,
@@ -495,6 +528,7 @@ try {
         };
       }
 
+      usedSealosKubeconfig = sealosKubeconfig;
       headers.Authorization = encodeURIComponent(sealosKubeconfig);
     }
 
@@ -517,6 +551,38 @@ try {
         requestUrl: url.toString(),
         reason: `fetch failed: ${toShortString((e as any)?.message ?? e, 300)}`,
         result: null,
+        updatedAt: now,
+      },
+    },
+  };
+}
+
+if (resp.status === 401 && isSealosRuntime && usedSealosKubeconfig) {
+  if (resolvedCustomerId !== null && resolvedTicketArea) {
+    invalidateUserSealosKubeconfig(
+      resolvedCustomerId,
+      resolvedTicketArea,
+      usedSealosKubeconfig,
+    );
+  }
+  const bodyText = await resp.text().catch(() => "");
+  return {
+    variables: {
+      mcp: {
+        ...prevMcp,
+        status: "error",
+        errorCode: "SEALOS_KUBECONFIG_EXPIRED",
+        requiresSessionRefresh: true,
+        ticketId,
+        zone,
+        namespace,
+        source: "tickets",
+        apiId: api.id,
+        apiMethod: method,
+        sealosRuntime: true,
+        requestUrl: url.toString(),
+        reason: `http 401 Unauthorized: Sealos kubeconfig expired or invalid; customer must refresh/reopen the Sealos session${bodyText ? ` (${toShortString(bodyText, 300)})` : ""}`,
+        result: bodyText,
         updatedAt: now,
       },
     },
