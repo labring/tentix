@@ -206,6 +206,7 @@ interface SealosContextType {
   sealosUserId: string | null;
   sealosNs: string | null;
   sealosKubeconfig: string | null;
+  sealosSessionRevision: number;
   currentLanguage: string | null;
   languagePreference: LanguagePreference;
   setLanguagePreference: (preference: LanguagePreference) => void;
@@ -229,6 +230,7 @@ export function SealosProvider({ children }: { children: React.ReactNode }) {
     sealosUserId: null,
     sealosNs: null,
     sealosKubeconfig: null,
+    sealosSessionRevision: 0,
     currentLanguage: null,
     languagePreference: getLanguagePreference(),
   });
@@ -277,6 +279,7 @@ export function SealosProvider({ children }: { children: React.ReactNode }) {
         sealosUserId,
         sealosNs,
         sealosKubeconfig,
+        sealosSessionRevision: prev.sealosSessionRevision + 1,
       }));
 
       return {
@@ -384,6 +387,7 @@ export function SealosProvider({ children }: { children: React.ReactNode }) {
           sealosUserId,
           sealosNs,
           sealosKubeconfig,
+          sealosSessionRevision: prev.sealosSessionRevision + 1,
           currentLanguage: currentLanguage ?? prev.currentLanguage,
         }));
 

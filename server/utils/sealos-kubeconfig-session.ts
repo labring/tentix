@@ -1,7 +1,10 @@
+import yaml from "js-yaml";
 import { WS_TOKEN_EXPIRY_TIME } from "@/utils/const.ts";
 
 export const SEALOS_KUBECONFIG_EXPIRY_SKEW_MS = 30_000;
 export const SEALOS_KUBECONFIG_EXPIRED_WS_ERROR = "Sealos kubeconfig expired";
+export const SEALOS_KUBECONFIG_REFRESH_PENDING_WINDOW_MS = 10_000;
+export const SEALOS_KUBECONFIG_REFRESH_WAIT_MS = 4_000;
 
 type UserSealosKubeconfigBinding = {
   kubeconfig: string;
@@ -9,79 +12,153 @@ type UserSealosKubeconfigBinding = {
   absoluteExpiresAt: number | null;
 };
 
+type RefreshWaiter = {
+  resolve: (kubeconfig: string | null) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
 const userSealosKubeconfigMap = new Map<
   number,
   Map<string, UserSealosKubeconfigBinding>
 >();
 
-function parseYamlScalar(rawValue: string): string {
-  const trimmed = rawValue.trim();
-  if (!trimmed) return "";
-  if (trimmed.startsWith('"')) {
-    const endIdx = trimmed.indexOf('"', 1);
-    return endIdx > 0
-      ? trimmed.slice(1, endIdx).trim()
-      : trimmed.slice(1).trim();
-  }
-  if (trimmed.startsWith("'")) {
-    const endIdx = trimmed.indexOf("'", 1);
-    return endIdx > 0
-      ? trimmed.slice(1, endIdx).trim()
-      : trimmed.slice(1).trim();
-  }
-  const commentIdx = trimmed.search(/\s+#/);
-  const withoutComment = commentIdx >= 0 ? trimmed.slice(0, commentIdx) : trimmed;
-  return withoutComment.trim();
+const pendingRefreshUntilMap = new Map<string, number>();
+const refreshWaitersMap = new Map<string, Set<RefreshWaiter>>();
+
+function makeBindingKey(userId: number, area: string): string {
+  return `${userId}:${area}`;
 }
 
-function extractActiveTokenFromJsonKubeconfig(kubeconfig: string): string | null {
-  try {
-    const parsed = JSON.parse(kubeconfig) as Record<string, unknown> | null;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return null;
-    }
-
-    const contexts = Array.isArray(parsed.contexts) ? parsed.contexts : [];
-    const users = Array.isArray(parsed.users) ? parsed.users : [];
-    const currentContext =
-      typeof parsed["current-context"] === "string"
-        ? parsed["current-context"].trim()
-        : "";
-
-    let targetUserName = "";
-    if (currentContext) {
-      for (const entry of contexts) {
-        if (entry && typeof entry === "object" && (entry as any).name === currentContext) {
-          const ctx = (entry as any).context;
-          if (ctx && typeof ctx.user === "string") {
-            targetUserName = ctx.user.trim();
-          }
-          break;
-        }
-      }
-    }
-
-    if (targetUserName) {
-      for (const entry of users) {
-        if (entry && typeof entry === "object" && (entry as any).name === targetUserName) {
-          const token = (entry as any).user?.token;
-          return typeof token === "string" && token.trim() ? token.trim() : null;
-        }
-      }
-    }
-
-    for (const entry of users) {
-      if (entry && typeof entry === "object") {
-        const token = (entry as any).user?.token;
-        if (typeof token === "string" && token.trim()) {
-          return token.trim();
-        }
-      }
-    }
-    return null;
-  } catch {
-    return null;
+function resolvePendingRefreshWaiters(
+  userId: number,
+  area: string,
+  kubeconfig: string | null,
+): void {
+  const key = makeBindingKey(userId, area);
+  pendingRefreshUntilMap.delete(key);
+  const waiters = refreshWaitersMap.get(key);
+  if (!waiters) return;
+  refreshWaitersMap.delete(key);
+  for (const waiter of waiters) {
+    clearTimeout(waiter.timer);
+    waiter.resolve(kubeconfig);
   }
+}
+
+export function markUserSealosKubeconfigRefreshPending(
+  userId: number,
+  area: string,
+  windowMs = SEALOS_KUBECONFIG_REFRESH_PENDING_WINDOW_MS,
+  nowMs = Date.now(),
+): void {
+  const key = makeBindingKey(userId, area);
+  pendingRefreshUntilMap.set(key, nowMs + Math.max(0, windowMs));
+}
+
+export function isUserSealosKubeconfigRefreshPending(
+  userId: number,
+  area: string,
+  nowMs = Date.now(),
+): boolean {
+  const key = makeBindingKey(userId, area);
+  const until = pendingRefreshUntilMap.get(key);
+  if (until === undefined) return false;
+  if (nowMs >= until) {
+    pendingRefreshUntilMap.delete(key);
+    return false;
+  }
+  return true;
+}
+
+export function waitForUserSealosKubeconfigRefresh(
+  userId: number,
+  area: string,
+  timeoutMs = SEALOS_KUBECONFIG_REFRESH_WAIT_MS,
+): Promise<string | null> {
+  const existing = getUserSealosKubeconfig(userId, area);
+  if (existing) {
+    return Promise.resolve(existing);
+  }
+
+  if (!isUserSealosKubeconfigRefreshPending(userId, area) || timeoutMs <= 0) {
+    return Promise.resolve(null);
+  }
+
+  const key = makeBindingKey(userId, area);
+  return new Promise<string | null>((resolve) => {
+    let waiters = refreshWaitersMap.get(key);
+    if (!waiters) {
+      waiters = new Set<RefreshWaiter>();
+      refreshWaitersMap.set(key, waiters);
+    }
+
+    const waiter: RefreshWaiter = {
+      resolve,
+      timer: setTimeout(() => {
+        const currentWaiters = refreshWaitersMap.get(key);
+        if (currentWaiters) {
+          currentWaiters.delete(waiter);
+          if (currentWaiters.size === 0) {
+            refreshWaitersMap.delete(key);
+          }
+        }
+        resolve(getUserSealosKubeconfig(userId, area));
+      }, timeoutMs),
+    };
+
+    waiters.add(waiter);
+  });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function readTrimmedString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function extractActiveTokenFromKubeconfigObject(
+  parsed: Record<string, unknown>,
+): string | null {
+  const contexts = Array.isArray(parsed.contexts) ? parsed.contexts : [];
+  const users = Array.isArray(parsed.users) ? parsed.users : [];
+  const currentContext = readTrimmedString(parsed["current-context"]);
+
+  let targetUserName = "";
+  if (currentContext) {
+    for (const entry of contexts) {
+      if (!isRecord(entry)) continue;
+      if (readTrimmedString(entry.name) === currentContext) {
+        if (isRecord(entry.context)) {
+          targetUserName = readTrimmedString(entry.context.user);
+        }
+        break;
+      }
+    }
+  }
+
+  if (targetUserName) {
+    for (const entry of users) {
+      if (!isRecord(entry)) continue;
+      if (readTrimmedString(entry.name) === targetUserName) {
+        const token = isRecord(entry.user)
+          ? readTrimmedString(entry.user.token)
+          : "";
+        return token || null;
+      }
+    }
+  }
+
+  for (const entry of users) {
+    if (!isRecord(entry) || !isRecord(entry.user)) continue;
+    const token = readTrimmedString(entry.user.token);
+    if (token) {
+      return token;
+    }
+  }
+
+  return null;
 }
 
 function extractActiveTokenFromKubeconfig(kubeconfig: string): string | null {
@@ -91,120 +168,15 @@ function extractActiveTokenFromKubeconfig(kubeconfig: string): string | null {
   const trimmed = kubeconfig.trim();
   if (!trimmed) return null;
 
-  if (trimmed.startsWith("{")) {
-    const jsonToken = extractActiveTokenFromJsonKubeconfig(trimmed);
-    if (jsonToken !== null) {
-      return jsonToken;
+  try {
+    const parsed = yaml.load(trimmed, { schema: yaml.JSON_SCHEMA });
+    if (!isRecord(parsed)) {
+      return null;
     }
+    return extractActiveTokenFromKubeconfigObject(parsed);
+  } catch {
+    return null;
   }
-
-  let section: "none" | "contexts" | "users" | "other" = "none";
-  let currentContextName = "";
-  const contextUsers = new Map<string, string>();
-  const seenUsers = new Set<string>();
-  const userTokens = new Map<string, string>();
-
-  let curCtxName = "";
-  let curCtxUser = "";
-  let curUserName = "";
-  let curUserToken = "";
-  let firstToken: string | null = null;
-
-  const flushContext = () => {
-    if (curCtxName && curCtxUser) {
-      contextUsers.set(curCtxName, curCtxUser);
-    }
-    curCtxName = "";
-    curCtxUser = "";
-  };
-
-  const flushUser = () => {
-    if (curUserName) {
-      seenUsers.add(curUserName);
-      if (curUserToken) {
-        userTokens.set(curUserName, curUserToken);
-      }
-    }
-    curUserName = "";
-    curUserToken = "";
-  };
-
-  for (const rawLine of trimmed.split(/\r?\n/)) {
-    const trimmedLine = rawLine.trim();
-    if (!trimmedLine || trimmedLine.startsWith("#")) {
-      continue;
-    }
-
-    const indent = rawLine.length - rawLine.trimStart().length;
-    if (indent === 0 && !trimmedLine.startsWith("-")) {
-      flushContext();
-      flushUser();
-      const topMatch = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(trimmedLine);
-      if (!topMatch) {
-        section = "other";
-        continue;
-      }
-      const key = topMatch[1];
-      const val = parseYamlScalar(topMatch[2] ?? "");
-      if (key === "current-context") {
-        currentContextName = val;
-        section = "none";
-      } else if (key === "contexts") {
-        section = "contexts";
-      } else if (key === "users") {
-        section = "users";
-      } else {
-        section = "other";
-      }
-      continue;
-    }
-
-    const isListStart = /^-\s*(.*)$/.exec(trimmedLine);
-    const body = isListStart ? isListStart[1] ?? "" : trimmedLine;
-
-    if (section === "contexts") {
-      if (isListStart) {
-        flushContext();
-      }
-      const kv = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(body);
-      if (kv) {
-        const key = kv[1];
-        const val = parseYamlScalar(kv[2] ?? "");
-        if (key === "name" && val) {
-          curCtxName = val;
-        } else if (key === "user" && val) {
-          curCtxUser = val;
-        }
-      }
-    } else if (section === "users") {
-      if (isListStart) {
-        flushUser();
-      }
-      const kv = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(body);
-      if (kv) {
-        const key = kv[1];
-        const val = parseYamlScalar(kv[2] ?? "");
-        if (key === "name" && val) {
-          curUserName = val;
-        } else if (key === "token" && val) {
-          curUserToken = val;
-          if (!firstToken) {
-            firstToken = val;
-          }
-        }
-      }
-    }
-  }
-
-  flushContext();
-  flushUser();
-
-  const targetUser = currentContextName ? contextUsers.get(currentContextName) : undefined;
-  if (targetUser && seenUsers.has(targetUser)) {
-    return userTokens.get(targetUser) ?? null;
-  }
-
-  return firstToken;
 }
 
 export function extractKubeconfigTokenExpiryMs(kubeconfig: string): number | null {
@@ -232,7 +204,10 @@ export function extractKubeconfigTokenExpiryMs(kubeconfig: string): number | nul
   }
 }
 
-function isBindingExpired(binding: UserSealosKubeconfigBinding, nowMs = Date.now()): boolean {
+function isBindingExpired(
+  binding: UserSealosKubeconfigBinding,
+  nowMs = Date.now(),
+): boolean {
   if (nowMs - binding.updatedAt > WS_TOKEN_EXPIRY_TIME) {
     return true;
   }
@@ -265,7 +240,12 @@ export function setUserSealosKubeconfig(
 
   if (absoluteExpiresAt !== null && nowMs >= absoluteExpiresAt) {
     const existing = userSealosKubeconfigMap.get(userId);
-    if (existing) {
+    const current = existing?.get(area);
+    if (
+      existing &&
+      current &&
+      (current.kubeconfig === kubeconfig || isBindingExpired(current, nowMs))
+    ) {
       deleteAreaBinding(userId, area, existing);
     }
     return false;
@@ -282,6 +262,7 @@ export function setUserSealosKubeconfig(
     updatedAt: nowMs,
     absoluteExpiresAt,
   });
+  resolvePendingRefreshWaiters(userId, area, kubeconfig);
   return true;
 }
 
@@ -335,7 +316,10 @@ export function invalidateUserSealosKubeconfig(
   const current = areaBindings.get(area);
   if (!current) return false;
 
-  if (expectedKubeconfig !== undefined && current.kubeconfig !== expectedKubeconfig) {
+  if (
+    expectedKubeconfig !== undefined &&
+    current.kubeconfig !== expectedKubeconfig
+  ) {
     return false;
   }
 
@@ -367,4 +351,12 @@ export function getUserSealosKubeconfigExpiresAt(
 
 export function clearAllUserSealosKubeconfigs(): void {
   userSealosKubeconfigMap.clear();
+  pendingRefreshUntilMap.clear();
+  for (const waiters of refreshWaitersMap.values()) {
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer);
+      waiter.resolve(null);
+    }
+  }
+  refreshWaitersMap.clear();
 }

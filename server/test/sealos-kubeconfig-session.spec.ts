@@ -7,8 +7,11 @@ import {
   getUserSealosKubeconfig,
   getUserSealosKubeconfigExpiresAt,
   invalidateUserSealosKubeconfig,
+  isUserSealosKubeconfigRefreshPending,
+  markUserSealosKubeconfigRefreshPending,
   setUserSealosKubeconfig,
   touchUserSealosKubeconfig,
+  waitForUserSealosKubeconfigRefresh,
 } from "../utils/sealos-kubeconfig-session.ts";
 
 function makeJwtWithExp(expSeconds: number): string {
@@ -81,6 +84,45 @@ describe("sealos kubeconfig session JWT ceiling", () => {
     expect(extractKubeconfigTokenExpiryMs(jsonKubeconfig)).toBe(expSec * 1000);
   });
 
+  test("extracts exp from quoted YAML keys, folded block scalars, and inline flow YAML", () => {
+    const expSec = 1_800_000_000;
+    const jwt = makeJwtWithExp(expSec);
+
+    const quotedKeysYaml = [
+      '"apiVersion": v1',
+      '"kind": Config',
+      '"current-context": "active-ctx"',
+      '"contexts":',
+      '  - "name": "active-ctx"',
+      '    "context":',
+      '      "user": "alice"',
+      '"users":',
+      '  - "name": "alice"',
+      '    "user":',
+      `      'token': "${jwt}"`,
+    ].join("\n");
+    expect(extractKubeconfigTokenExpiryMs(quotedKeysYaml)).toBe(expSec * 1000);
+
+    const foldedScalarYaml = [
+      "apiVersion: v1",
+      "kind: Config",
+      "current-context: default",
+      "contexts:",
+      "  - name: default",
+      "    context:",
+      "      user: alice",
+      "users:",
+      "  - name: alice",
+      "    user:",
+      "      token: >-",
+      `        ${jwt}`,
+    ].join("\n");
+    expect(extractKubeconfigTokenExpiryMs(foldedScalarYaml)).toBe(expSec * 1000);
+
+    const flowYaml = `current-context: default\ncontexts: [{ name: default, context: { user: alice } }]\nusers: [{ name: alice, user: { "token": "${jwt}" } }]`;
+    expect(extractKubeconfigTokenExpiryMs(flowYaml)).toBe(expSec * 1000);
+  });
+
   test("enforces exp minus 30s ceiling and prevents sliding touch from extending past it", () => {
     const t0 = 1_700_000_000_000;
     const expMs = t0 + 3600_000;
@@ -101,14 +143,20 @@ describe("sealos kubeconfig session JWT ceiling", () => {
     expect(getUserSealosKubeconfig(101, "bja", expectedCeiling)).toBeNull();
   });
 
-  test("rejects already-expired kubeconfigs and evicts stale cached binding", () => {
+  test("rejects already-expired kubeconfigs without evicting a newer valid binding from another window", () => {
     const t0 = 1_700_000_000_000;
     const freshKc = makeYamlKubeconfig(makeJwtWithExp(Math.floor((t0 + 3600_000) / 1000)));
     const expiredKc = makeYamlKubeconfig(makeJwtWithExp(Math.floor((t0 + 10_000) / 1000)));
 
     expect(setUserSealosKubeconfig(102, "bja", freshKc, t0)).toBe(true);
     expect(setUserSealosKubeconfig(102, "bja", expiredKc, t0)).toBe(false);
-    expect(getUserSealosKubeconfig(102, "bja", t0)).toBeNull();
+    // Must keep the still-valid credential from the newer window.
+    expect(getUserSealosKubeconfig(102, "bja", t0)).toBe(freshKc);
+
+    // Once the cached credential itself expires, submitting an expired input evicts it.
+    const afterFreshExpires = t0 + 3600_000;
+    expect(setUserSealosKubeconfig(102, "bja", expiredKc, afterFreshExpires)).toBe(false);
+    expect(getUserSealosKubeconfig(102, "bja", afterFreshExpires)).toBeNull();
   });
 
   test("preserves 12h sliding window for non-JWT / client-cert legacy kubeconfigs", () => {
@@ -148,5 +196,27 @@ describe("sealos kubeconfig session JWT ceiling", () => {
     // Matching expectedKubeconfig evicts cleanly.
     expect(invalidateUserSealosKubeconfig(104, "bja", newKc)).toBe(true);
     expect(getUserSealosKubeconfig(104, "bja", t0 + 1000)).toBeNull();
+  });
+
+  test("waitForUserSealosKubeconfigRefresh wakes up when a fresh credential is stored", async () => {
+    const futureExpSec = Math.floor((Date.now() + 3600_000) / 1000);
+    const freshKc = makeYamlKubeconfig(makeJwtWithExp(futureExpSec));
+
+    markUserSealosKubeconfigRefreshPending(105, "bja", 5_000);
+    expect(isUserSealosKubeconfigRefreshPending(105, "bja")).toBe(true);
+
+    const waitPromise = waitForUserSealosKubeconfigRefresh(105, "bja", 1_000);
+    setTimeout(() => {
+      setUserSealosKubeconfig(105, "bja", freshKc);
+    }, 20);
+
+    await expect(waitPromise).resolves.toBe(freshKc);
+    expect(isUserSealosKubeconfigRefreshPending(105, "bja")).toBe(false);
+  });
+
+  test("waitForUserSealosKubeconfigRefresh returns null on timeout without refresh", async () => {
+    markUserSealosKubeconfigRefreshPending(106, "bja", 5_000);
+    const result = await waitForUserSealosKubeconfigRefresh(106, "bja", 30);
+    expect(result).toBeNull();
   });
 });

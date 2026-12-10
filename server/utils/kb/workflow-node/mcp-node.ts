@@ -9,6 +9,8 @@ import { eq } from "drizzle-orm";
 import {
   getUserSealosKubeconfig,
   invalidateUserSealosKubeconfig,
+  isUserSealosKubeconfigRefreshPending,
+  waitForUserSealosKubeconfigRefresh,
 } from "@/utils/sealos-kubeconfig-session.ts";
 import { renderTemplate as renderLiquidTemplate } from "@/utils/template";
 import { ChatOpenAI } from "@langchain/openai";
@@ -471,10 +473,22 @@ try {
       const { customerId, zone: ticketArea } = ticketContext;
       resolvedCustomerId = customerId;
       resolvedTicketArea = ticketArea;
-      const sealosKubeconfig =
+      let sealosKubeconfig =
         customerId === null || !ticketArea
           ? null
           : getUserSealosKubeconfig(customerId, ticketArea);
+
+      if (
+        !sealosKubeconfig &&
+        customerId !== null &&
+        ticketArea &&
+        isUserSealosKubeconfigRefreshPending(customerId, ticketArea)
+      ) {
+        sealosKubeconfig = await waitForUserSealosKubeconfigRefresh(
+          customerId,
+          ticketArea,
+        );
+      }
 
       if (!sealosKubeconfig) {
         const hasIdentity = customerId !== null && Boolean(ticketArea);
@@ -539,48 +553,50 @@ try {
   };
 }
 
-const bodyText = await resp.text();
-
-if (!resp.ok) {
-  if (resp.status === 401 && isSealosRuntime) {
-    if (
-      resolvedCustomerId !== null &&
-      resolvedTicketArea &&
-      usedSealosKubeconfig
-    ) {
-      invalidateUserSealosKubeconfig(
-        resolvedCustomerId,
-        resolvedTicketArea,
-        usedSealosKubeconfig,
-      );
-    }
-    return {
-      variables: {
-        mcp: {
-          ...prevMcp,
-          status: "error",
-          errorCode: "SEALOS_KUBECONFIG_EXPIRED",
-          requiresSessionRefresh: true,
-          ticketId,
-          zone,
-          namespace,
-          source: "tickets",
-          apiId: api.id,
-          apiMethod: method,
-          sealosRuntime: true,
-          requestUrl: url.toString(),
-          reason: `http 401 Unauthorized: Sealos kubeconfig expired or invalid; customer must refresh/reopen the Sealos session (${toShortString(bodyText, 300)})`,
-          result: bodyText,
-          updatedAt: now,
-        },
-      },
-    };
+if (resp.status === 401 && isSealosRuntime && usedSealosKubeconfig) {
+  if (resolvedCustomerId !== null && resolvedTicketArea) {
+    invalidateUserSealosKubeconfig(
+      resolvedCustomerId,
+      resolvedTicketArea,
+      usedSealosKubeconfig,
+    );
   }
-
+  const bodyText = await resp.text().catch(() => "");
   return {
     variables: {
       mcp: {
         ...prevMcp,
+        status: "error",
+        errorCode: "SEALOS_KUBECONFIG_EXPIRED",
+        requiresSessionRefresh: true,
+        ticketId,
+        zone,
+        namespace,
+        source: "tickets",
+        apiId: api.id,
+        apiMethod: method,
+        sealosRuntime: true,
+        requestUrl: url.toString(),
+        reason: `http 401 Unauthorized: Sealos kubeconfig expired or invalid; customer must refresh/reopen the Sealos session${bodyText ? ` (${toShortString(bodyText, 300)})` : ""}`,
+        result: bodyText,
+        updatedAt: now,
+      },
+    },
+  };
+}
+
+const bodyText = await resp.text();
+
+if (!resp.ok) {
+  const {
+    errorCode: _prevErrorCode,
+    requiresSessionRefresh: _prevRequiresSessionRefresh,
+    ...cleanPrevMcp
+  } = prevMcp as McpVars & Record<string, unknown>;
+  return {
+    variables: {
+      mcp: {
+        ...cleanPrevMcp,
         status: "error",
         ticketId,
         zone,
@@ -599,8 +615,13 @@ if (!resp.ok) {
 // 4) 成功：把结果写入 variables.mcp.result
 // 注意：这里 result 写 string，保证 {{ mcp.result }} 直接可读
 const resultText = bodyText;
+const {
+  errorCode: _prevSuccessErrorCode,
+  requiresSessionRefresh: _prevSuccessRequiresSessionRefresh,
+  ...cleanPrevSuccessMcp
+} = prevMcp as McpVars & Record<string, unknown>;
     const nextMcp: McpVars & Record<string, unknown> = {
-      ...prevMcp,
+      ...cleanPrevSuccessMcp,
       status: "success",
       ticketId,
       zone,

@@ -226,23 +226,39 @@ type SealosWsCredentials = {
   kubeconfig: string;
 };
 
+export type WsTokenResponse = {
+  token: string;
+  expiresIn: number;
+  sealosKubeconfigUpdated?: boolean;
+};
+
 type WsTokenQueryOptionsConfig = {
   testUserId?: string;
   ticketId: string;
   sealosArea?: string | null;
   getSealosCredentials?: () => Promise<SealosWsCredentials | null>;
+  onSealosKubeconfigSynced?: (
+    kubeconfig: string | null,
+    updated: boolean,
+  ) => void;
 };
 
 export async function fetchWsToken({
   testUserId,
   getSealosCredentials,
-}: Pick<WsTokenQueryOptionsConfig, "testUserId" | "getSealosCredentials">) {
+  onSealosKubeconfigSynced,
+}: Pick<
+  WsTokenQueryOptionsConfig,
+  "testUserId" | "getSealosCredentials" | "onSealosKubeconfigSynced"
+>): Promise<WsTokenResponse> {
   let headers: Record<string, string> | undefined;
+  let submittedKubeconfig: string | null = null;
 
   if (getSealosCredentials) {
     try {
       const sealosCredentials = await getSealosCredentials();
       if (sealosCredentials) {
+        submittedKubeconfig = sealosCredentials.kubeconfig;
         headers = {
           "x-sealos-token": encodeURIComponent(sealosCredentials.token),
           "x-sealos-kubeconfig": encodeURIComponent(
@@ -270,7 +286,19 @@ export async function fetchWsToken({
     throw new Error(err.message || "Failed to get ws token");
   }
 
-  return await res.json();
+  const data = (await res.json()) as WsTokenResponse;
+  const kubeconfigUpdated =
+    Boolean(submittedKubeconfig) && data.sealosKubeconfigUpdated === true;
+
+  if (getSealosCredentials) {
+    onSealosKubeconfigSynced?.(submittedKubeconfig, kubeconfigUpdated);
+    return {
+      ...data,
+      sealosKubeconfigUpdated: kubeconfigUpdated,
+    };
+  }
+
+  return data;
 }
 
 export const wsTokenQueryOptions = ({
@@ -278,6 +306,7 @@ export const wsTokenQueryOptions = ({
   ticketId,
   sealosArea,
   getSealosCredentials,
+  onSealosKubeconfigSynced,
 }: WsTokenQueryOptionsConfig) =>
   queryOptions({
     queryKey: [
@@ -293,6 +322,7 @@ export const wsTokenQueryOptions = ({
       fetchWsToken({
         testUserId,
         getSealosCredentials,
+        onSealosKubeconfigSynced,
       }),
     staleTime: 0,
     refetchOnMount: "always",

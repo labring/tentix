@@ -40,6 +40,7 @@ import { HTTPException } from "hono/http-exception";
 import NodeCache from "node-cache";
 import { z } from "zod";
 import {
+  markUserSealosKubeconfigRefreshPending,
   SEALOS_KUBECONFIG_EXPIRED_WS_ERROR,
   setUserSealosKubeconfig,
   touchUserSealosKubeconfig,
@@ -689,6 +690,7 @@ const chatRouter = factory
                 z.object({
                   token: z.string(),
                   expiresIn: z.number(),
+                  sealosKubeconfigUpdated: z.boolean().optional(),
                 }),
               ),
             },
@@ -704,6 +706,7 @@ const chatRouter = factory
       const rawSealosToken = c.req.header("x-sealos-token");
 
       let sealosArea: string | undefined;
+      let sealosKubeconfigUpdated: boolean | undefined;
 
       if (rawSealosKubeconfig && rawSealosToken) {
         if (!global.customEnv.SEALOS_APP_TOKEN) {
@@ -773,7 +776,11 @@ const chatRouter = factory
         }
 
         sealosArea = verifiedArea;
-        setUserSealosKubeconfig(userId, sealosArea, decodedKubeconfig);
+        sealosKubeconfigUpdated = setUserSealosKubeconfig(
+          userId,
+          sealosArea,
+          decodedKubeconfig,
+        );
       }
 
       // Generate WebSocket token
@@ -781,6 +788,9 @@ const chatRouter = factory
       return c.json({
         token: wsToken,
         expiresIn: WS_TOKEN_EXPIRY_TIME / 1000, // Convert to seconds
+        ...(sealosKubeconfigUpdated !== undefined
+          ? { sealosKubeconfigUpdated }
+          : {}),
       });
     },
   )
@@ -986,6 +996,10 @@ const chatRouter = factory
                       sealosArea,
                     );
                     if (!refreshed) {
+                      markUserSealosKubeconfigRefreshPending(
+                        userId,
+                        sealosArea,
+                      );
                       sendWsMessage(ws, {
                         type: "error",
                         error: SEALOS_KUBECONFIG_EXPIRED_WS_ERROR,

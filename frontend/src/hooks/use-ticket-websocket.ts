@@ -20,8 +20,9 @@ const WS_TOKEN_EXPIRED_CLOSE_CODE = 4002;
 const WS_TOKEN_EXPIRED_CLOSE_REASON = "Invalid or expired WebSocket token.";
 const SEALOS_KUBECONFIG_EXPIRED_WS_ERROR = "Sealos kubeconfig expired";
 
-type RefreshedConnectionAuth = {
+export type RefreshedConnectionAuth = {
   token: string;
+  sealosKubeconfigUpdated?: boolean;
 };
 
 interface UseTicketWebSocketProps {
@@ -404,12 +405,14 @@ export function useTicketWebSocket({
 
           case "error": {
             if (data.error === SEALOS_KUBECONFIG_EXPIRED_WS_ERROR) {
-              void refreshConnectionAuthData().catch(() => {
-                toast({
-                  title: "WebSocket error",
-                  description: data.error,
-                  variant: "destructive",
-                });
+              void refreshConnectionAuthData().then((refreshed) => {
+                if (!refreshed || refreshed.sealosKubeconfigUpdated === false) {
+                  toast({
+                    title: "WebSocket error",
+                    description: data.error,
+                    variant: "destructive",
+                  });
+                }
               });
               break;
             }
