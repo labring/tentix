@@ -708,17 +708,19 @@ const chatRouter = factory
       let sealosArea: string | undefined;
       let sealosKubeconfigUpdated: boolean | undefined;
 
-      if (rawSealosKubeconfig && rawSealosToken) {
+      if (rawSealosToken) {
         if (!global.customEnv.SEALOS_APP_TOKEN) {
           return c.json({ message: "SEALOS_APP_TOKEN not configured" }, 500);
         }
 
-        let decodedKubeconfig: string;
         let decodedToken: string;
+        let decodedKubeconfig: string | null = null;
 
         try {
-          decodedKubeconfig = decodeURIComponent(rawSealosKubeconfig);
           decodedToken = decodeURIComponent(rawSealosToken);
+          if (rawSealosKubeconfig !== undefined) {
+            decodedKubeconfig = decodeURIComponent(rawSealosKubeconfig);
+          }
         } catch {
           return c.json(
             { message: "Invalid Sealos credential headers" },
@@ -726,7 +728,10 @@ const chatRouter = factory
           );
         }
 
-        if (!decodedKubeconfig.trim() || !decodedToken.trim()) {
+        if (
+          !decodedToken.trim() ||
+          (decodedKubeconfig !== null && !decodedKubeconfig.trim())
+        ) {
           return c.json(
             { message: "Sealos token and kubeconfig cannot be empty" },
             400,
@@ -776,11 +781,10 @@ const chatRouter = factory
         }
 
         sealosArea = verifiedArea;
-        sealosKubeconfigUpdated = setUserSealosKubeconfig(
-          userId,
-          sealosArea,
-          decodedKubeconfig,
-        );
+        sealosKubeconfigUpdated =
+          decodedKubeconfig !== null
+            ? setUserSealosKubeconfig(userId, sealosArea, decodedKubeconfig)
+            : false;
       }
 
       // Generate WebSocket token

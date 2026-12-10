@@ -32,12 +32,20 @@ export function useSealosKubeconfigSync({
 }: UseSealosKubeconfigSyncOptions) {
   const confirmedKubeconfigRef = useRef<string | null>(null);
   const inFlightKubeconfigRef = useRef<string | null>(null);
+  const isRefreshInFlightRef = useRef(false);
   const lastAttemptedKeyRef = useRef<string | null>(null);
+  const syncEpochRef = useRef(0);
   const revisionRef = useRef(sealosSessionRevision);
   revisionRef.current = sealosSessionRevision;
 
-  const handleSealosKubeconfigSynced = useCallback(
-    (kubeconfig: string | null, updated: boolean) => {
+  const recordKubeconfigSyncResult = useCallback(
+    (kubeconfig: string | null, updated: boolean, requestEpoch?: number) => {
+      if (
+        requestEpoch !== undefined &&
+        requestEpoch !== syncEpochRef.current
+      ) {
+        return;
+      }
       if (kubeconfig) {
         lastAttemptedKeyRef.current = `${revisionRef.current}:${kubeconfig}`;
       }
@@ -48,15 +56,24 @@ export function useSealosKubeconfigSync({
     [],
   );
 
+  const handleSealosKubeconfigSynced = useCallback(
+    (kubeconfig: string | null, updated: boolean) => {
+      recordKubeconfigSyncResult(kubeconfig, updated);
+    },
+    [recordKubeconfigSyncResult],
+  );
+
   const getSealosCredentialsForWsToken = useCallback(async () => {
     const latest = await refreshSealosSession();
-    if (latest?.sealosToken && latest.sealosKubeconfig) {
-      return {
-        token: latest.sealosToken,
-        kubeconfig: latest.sealosKubeconfig,
-      };
+    if (latest) {
+      return latest.sealosToken
+        ? {
+            token: latest.sealosToken,
+            kubeconfig: latest.sealosKubeconfig,
+          }
+        : null;
     }
-    if (sealosToken && sealosKubeconfig) {
+    if (sealosToken) {
       return { token: sealosToken, kubeconfig: sealosKubeconfig };
     }
     return null;
@@ -68,7 +85,8 @@ export function useSealosKubeconfigSync({
       !isInitialized ||
       !isInitialWsTokenSettled ||
       !sealosKubeconfig ||
-      !sealosToken
+      !sealosToken ||
+      isRefreshInFlightRef.current
     ) {
       return;
     }
@@ -85,6 +103,7 @@ export function useSealosKubeconfigSync({
       return;
     }
 
+    const requestEpoch = ++syncEpochRef.current;
     lastAttemptedKeyRef.current = attemptKey;
     inFlightKubeconfigRef.current = sealosKubeconfig;
 
@@ -94,7 +113,9 @@ export function useSealosKubeconfigSync({
         token: sealosToken,
         kubeconfig: sealosKubeconfig,
       }),
-      onSealosKubeconfigSynced: handleSealosKubeconfigSynced,
+      onSealosKubeconfigSynced: (kubeconfig, updated) => {
+        recordKubeconfigSyncResult(kubeconfig, updated, requestEpoch);
+      },
     })
       .catch(() => {
         // Keep confirmedKubeconfigRef unchanged so a subsequent focus/refresh retries.
@@ -105,10 +126,10 @@ export function useSealosKubeconfigSync({
         }
       });
   }, [
-    handleSealosKubeconfigSynced,
     isInitialWsTokenSettled,
     isInitialized,
     isSealos,
+    recordKubeconfigSyncResult,
     sealosKubeconfig,
     sealosSessionRevision,
     sealosToken,
@@ -117,26 +138,37 @@ export function useSealosKubeconfigSync({
   ]);
 
   const refreshConnectionAuth = useCallback(async (): Promise<RefreshedConnectionAuth> => {
-    const nextWsToken: WsTokenResponse = await syncWsToken({
-      testUserId: userId,
-      getSealosCredentials: isSealos
-        ? getSealosCredentialsForWsToken
-        : undefined,
-      onSealosKubeconfigSynced: isSealos
-        ? handleSealosKubeconfigSynced
-        : undefined,
-    });
+    const requestEpoch = ++syncEpochRef.current;
+    isRefreshInFlightRef.current = true;
+    try {
+      const nextWsToken: WsTokenResponse = await syncWsToken({
+        testUserId: userId,
+        getSealosCredentials: isSealos
+          ? getSealosCredentialsForWsToken
+          : undefined,
+        onSealosKubeconfigSynced: isSealos
+          ? (kubeconfig, updated) => {
+              recordKubeconfigSyncResult(kubeconfig, updated, requestEpoch);
+            }
+          : undefined,
+      });
 
-    return {
-      token: nextWsToken.token,
-      ...(isSealos
-        ? { sealosKubeconfigUpdated: nextWsToken.sealosKubeconfigUpdated === true }
-        : {}),
-    };
+      return {
+        token: nextWsToken.token,
+        ...(isSealos
+          ? {
+              sealosKubeconfigUpdated:
+                nextWsToken.sealosKubeconfigUpdated === true,
+            }
+          : {}),
+      };
+    } finally {
+      isRefreshInFlightRef.current = false;
+    }
   }, [
     getSealosCredentialsForWsToken,
-    handleSealosKubeconfigSynced,
     isSealos,
+    recordKubeconfigSyncResult,
     syncWsToken,
     userId,
   ]);

@@ -94,9 +94,13 @@ export async function mcpNode(
   // 注意：前端新建节点可能没有 config（或为空对象），这里按“默认启用”处理
   const enabled = (config as any)?.enabled !== false;
 
-  // 取旧 mcp（避免浅合并时覆盖掉未来你可能加的字段）
+  // 取旧 mcp（避免浅合并时覆盖掉未来你可能加的字段），同时清理前序节点的认证刷新标记
   const prevMcpRaw = (state.variables ?? {})["mcp"];
-  const prevMcp = isPlainObject(prevMcpRaw) ? prevMcpRaw : {};
+  const {
+    errorCode: _prevErrorCode,
+    requiresSessionRefresh: _prevRequiresSessionRefresh,
+    ...prevMcp
+  } = isPlainObject(prevMcpRaw) ? prevMcpRaw : {};
 
   const now = new Date().toISOString();
 
@@ -588,15 +592,10 @@ if (resp.status === 401 && isSealosRuntime && usedSealosKubeconfig) {
 const bodyText = await resp.text();
 
 if (!resp.ok) {
-  const {
-    errorCode: _prevErrorCode,
-    requiresSessionRefresh: _prevRequiresSessionRefresh,
-    ...cleanPrevMcp
-  } = prevMcp as McpVars & Record<string, unknown>;
   return {
     variables: {
       mcp: {
-        ...cleanPrevMcp,
+        ...prevMcp,
         status: "error",
         ticketId,
         zone,
@@ -615,13 +614,8 @@ if (!resp.ok) {
 // 4) 成功：把结果写入 variables.mcp.result
 // 注意：这里 result 写 string，保证 {{ mcp.result }} 直接可读
 const resultText = bodyText;
-const {
-  errorCode: _prevSuccessErrorCode,
-  requiresSessionRefresh: _prevSuccessRequiresSessionRefresh,
-  ...cleanPrevSuccessMcp
-} = prevMcp as McpVars & Record<string, unknown>;
     const nextMcp: McpVars & Record<string, unknown> = {
-      ...cleanPrevSuccessMcp,
+      ...prevMcp,
       status: "success",
       ticketId,
       zone,

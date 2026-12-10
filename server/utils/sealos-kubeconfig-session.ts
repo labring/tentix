@@ -100,6 +100,7 @@ export function waitForUserSealosKubeconfigRefresh(
           currentWaiters.delete(waiter);
           if (currentWaiters.size === 0) {
             refreshWaitersMap.delete(key);
+            pendingRefreshUntilMap.delete(key);
           }
         }
         resolve(getUserSealosKubeconfig(userId, area));

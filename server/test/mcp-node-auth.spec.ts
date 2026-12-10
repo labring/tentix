@@ -246,4 +246,35 @@ describe("mcpNode Sealos 401 and expired kubeconfig handling", () => {
     expect(mcp.errorCode).toBeUndefined();
     expect(mcp.requiresSessionRefresh).toBeUndefined();
   });
+
+  test("clears stale errorCode and requiresSessionRefresh on disabled and network-failure branches too", async () => {
+    const stateWithPriorError = {
+      ...baseState,
+      variables: {
+        mcp: {
+          status: "error",
+          errorCode: "SEALOS_KUBECONFIG_EXPIRED",
+          requiresSessionRefresh: true,
+        },
+      },
+    } as any;
+
+    const disabledOut = await mcpNode(stateWithPriorError, {
+      ...baseConfig,
+      enabled: false,
+    });
+    expect((disabledOut.variables as any)?.mcp.errorCode).toBeUndefined();
+    expect((disabledOut.variables as any)?.mcp.requiresSessionRefresh).toBeUndefined();
+
+    const futureExpSec = Math.floor((Date.now() + 3600_000) / 1000);
+    setUserSealosKubeconfig(42, "bja", makeJwtKubeconfig(futureExpSec));
+    globalThis.fetch = mock(async () => {
+      throw new Error("connection reset");
+    }) as any;
+
+    const fetchFailOut = await mcpNode(stateWithPriorError, baseConfig);
+    expect((fetchFailOut.variables as any)?.mcp.status).toBe("error");
+    expect((fetchFailOut.variables as any)?.mcp.errorCode).toBeUndefined();
+    expect((fetchFailOut.variables as any)?.mcp.requiresSessionRefresh).toBeUndefined();
+  });
 });

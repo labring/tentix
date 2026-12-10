@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { MessageInput } from "./message-input.js";
 import { MessageList } from "../message-list.tsx";
 import { TicketInfoBox } from "../ticket-info-box.tsx";
-import { useTicketWebSocket } from "@hook/use-ticket-websocket";
+import {
+  useTicketWebSocket,
+  type RefreshedConnectionAuth,
+} from "@hook/use-ticket-websocket";
 import { type JSONContentZod } from "tentix-server/types";
 import useLocalUser from "@hook/use-local-user.tsx";
 import { useSessionMembersStore, useChatStore } from "@store/index";
@@ -21,9 +24,7 @@ export function UserChat({
 }: {
   ticket: TicketType;
   token: string;
-  refreshConnectionAuth?: () => Promise<{
-    token: string;
-  }>;
+  refreshConnectionAuth?: () => Promise<RefreshedConnectionAuth>;
   isTicketLoading: boolean;
 }) {
   const { t } = useTranslation();

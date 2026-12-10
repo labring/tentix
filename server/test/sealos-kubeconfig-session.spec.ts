@@ -214,9 +214,10 @@ describe("sealos kubeconfig session JWT ceiling", () => {
     expect(isUserSealosKubeconfigRefreshPending(105, "bja")).toBe(false);
   });
 
-  test("waitForUserSealosKubeconfigRefresh returns null on timeout without refresh", async () => {
+  test("waitForUserSealosKubeconfigRefresh returns null on timeout without refresh and clears pending flag", async () => {
     markUserSealosKubeconfigRefreshPending(106, "bja", 5_000);
     const result = await waitForUserSealosKubeconfigRefresh(106, "bja", 30);
     expect(result).toBeNull();
+    expect(isUserSealosKubeconfigRefreshPending(106, "bja")).toBe(false);
   });
 });

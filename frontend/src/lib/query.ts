@@ -223,7 +223,7 @@ export const ticketsQueryOptions = (id: string) =>
 
 type SealosWsCredentials = {
   token: string;
-  kubeconfig: string;
+  kubeconfig?: string | null;
 };
 
 export type WsTokenResponse = {
@@ -257,14 +257,16 @@ export async function fetchWsToken({
   if (getSealosCredentials) {
     try {
       const sealosCredentials = await getSealosCredentials();
-      if (sealosCredentials) {
-        submittedKubeconfig = sealosCredentials.kubeconfig;
+      if (sealosCredentials?.token) {
         headers = {
           "x-sealos-token": encodeURIComponent(sealosCredentials.token),
-          "x-sealos-kubeconfig": encodeURIComponent(
-            sealosCredentials.kubeconfig,
-          ),
         };
+        if (sealosCredentials.kubeconfig) {
+          submittedKubeconfig = sealosCredentials.kubeconfig;
+          headers["x-sealos-kubeconfig"] = encodeURIComponent(
+            sealosCredentials.kubeconfig,
+          );
+        }
       }
     } catch (error) {
       console.warn(
